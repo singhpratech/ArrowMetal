@@ -5,15 +5,23 @@ import XCTest
 /// served from a kept wrapper of the file's own pages after that, with the same values either way.
 final class PinnedFileRegionsTests: XCTestCase {
     private var saved = PinnedFileRegions.Policy()
+    private var savedLevel: () -> Int32? = { nil }
+    private var savedHold = 0.0
 
     override func setUp() {
         saved = PinnedFileRegions.shared.policy
+        savedLevel = PinnedFileRegions.shared.pressureLevel
+        savedHold = PinnedFileRegions.shared.pressureHold
+        // The machine's own memory pressure is not part of these tests.
+        PinnedFileRegions.shared.pressureLevel = { 1 }
         PinnedFileRegions.shared.reset()
     }
 
     override func tearDown() {
         PinnedFileRegions.shared.reset()
         PinnedFileRegions.shared.policy = saved
+        PinnedFileRegions.shared.pressureLevel = savedLevel
+        PinnedFileRegions.shared.pressureHold = savedHold
     }
 
     private func temporaryFile() -> URL {
@@ -84,6 +92,72 @@ final class PinnedFileRegionsTests: XCTestCase {
         XCTAssertEqual(pins.stats.files, 1)
     }
 
+    /// The system's memory pressure level is read, not waited for: above normal, every wrapper is dropped
+    /// and none is made, and wrapping starts again only when the level has been normal for the hold.
+    func testWrappersAreDroppedAndNoneMadeWhileTheSystemIsShortOfMemory() throws {
+        let batches = try (0..<2).map { try sample(rows: 40_000, seed: $0 * 5) }
+        let url = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ArrowIPCWriter.write(batches, to: url)
+        let expected = try encoded(batches)
+        policy(min: 64 << 10, synchronous: true)
+        let pins = PinnedFileRegions.shared
+        pins.pressureHold = 0.3
+        func read() throws -> Bool {
+            let reader = try ArrowIPCReader(url: url)
+            XCTAssertEqual(try encoded(try reader.readAll()), expected)
+            return reader.lastBatchWasZeroCopy
+        }
+
+        _ = try read()
+        _ = try read()
+        XCTAssertTrue(try read())
+        let kept = pins.stats.pinnedRegions
+        XCTAssertGreaterThan(kept, 0)
+        XCTAssertGreaterThan(pins.stats.pinnedBytes, 0)
+
+        // Warning level: the next look drops everything, and reads copy without wrapping anything.
+        let level = Level(2)
+        pins.pressureLevel = { level.value }
+        XCTAssertFalse(pins.checkPressure())
+        XCTAssertEqual(pins.stats.pinnedRegions, 0)
+        XCTAssertEqual(pins.stats.pinnedBytes, 0)
+        XCTAssertEqual(pins.stats.drops, kept)
+        let made = pins.stats.pins
+        for _ in 0..<3 { XCTAssertFalse(try read()) }
+        XCTAssertEqual(pins.stats.pins, made)
+        XCTAssertEqual(pins.stats.pinnedRegions, 0)
+
+        // Back to normal, but inside the hold: still nothing is wrapped.
+        level.value = 1
+        XCTAssertFalse(try read())
+        XCTAssertEqual(pins.stats.pins, made)
+
+        // Normal for longer than the hold: the regions, read often before, are wrapped on the next read.
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(pins.checkPressure())
+        _ = try read()
+        XCTAssertTrue(try read())
+        XCTAssertEqual(pins.stats.pinnedRegions, kept)
+
+        // Critical level counts as well.
+        level.value = 4
+        XCTAssertFalse(pins.checkPressure())
+        XCTAssertEqual(pins.stats.pinnedRegions, 0)
+        XCTAssertFalse(try read())
+    }
+
+    /// A level a closure can read while the test changes it.
+    private final class Level: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Int32
+        init(_ v: Int32) { stored = v }
+        var value: Int32 {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+    }
+
     func testDisabledPolicyAlwaysCopies() throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -101,23 +175,79 @@ final class PinnedFileRegionsTests: XCTestCase {
         XCTAssertEqual(PinnedFileRegions.shared.stats.pins, 0)
     }
 
-    func testTheBudgetDropsTheLeastRecentlyUsedWrappers() throws {
+    /// A loop that reads more than the budget holds keeps the wrappers that fit and copies the rest. It
+    /// does not drop a wrapper that is in use to make another (60 a second, none of them read, when it did).
+    func testALoopLargerThanTheBudgetKeepsWhatFitsAndDropsNothing() throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let batches = try (0..<4).map { try sample(rows: 40_000, seed: $0) }
         try ArrowIPCWriter.write(batches, to: url)
-        // Room for about one 320,000-byte column.
-        policy(min: 64 << 10, reads: 1, synchronous: true, budget: 400_000)
-        let reader = try ArrowIPCReader(url: url)
-        XCTAssertEqual(try encoded(try reader.readAll()), try encoded(batches))
-        let s = PinnedFileRegions.shared.stats
-        XCTAssertGreaterThan(s.pins, 1)
-        XCTAssertGreaterThan(s.drops, 0)
-        XCTAssertLessThanOrEqual(s.pinnedBytes, 400_000)
+        let expected = try encoded(batches)
+        // Room for two of the 320,000-byte columns; the file has eight, and more besides.
+        policy(min: 64 << 10, synchronous: true, budget: 700_000)
+        let pins = PinnedFileRegions.shared
+        var afterThree = PinnedFileRegions.Stats()
+        for round in 1...8 {
+            XCTAssertEqual(try encoded(try ArrowIPCReader(url: url).readAll()), expected)
+            if round == 3 { afterThree = pins.stats }
+        }
+        let s = pins.stats
+        XCTAssertGreaterThan(s.pins, 0)
+        XCTAssertEqual(s.drops, 0)
+        XCTAssertEqual(s.pins, afterThree.pins)
+        XCTAssertEqual(s.pinnedRegions, s.pins)
+        XCTAssertLessThanOrEqual(s.pinnedBytes, 700_000)
+        XCTAssertGreaterThan(s.pinnedReads, afterThree.pinnedReads)
+        XCTAssertGreaterThan(s.copiedReads, afterThree.copiedReads)
         // Dropping everything leaves reads working, as copies.
-        PinnedFileRegions.shared.dropAll()
-        XCTAssertEqual(PinnedFileRegions.shared.stats.pinnedBytes, 0)
-        XCTAssertEqual(try encoded(try ArrowIPCReader(url: url).readAll()), try encoded(batches))
+        pins.dropAll()
+        XCTAssertEqual(pins.stats.pinnedBytes, 0)
+        XCTAssertEqual(pins.stats.pinnedRegions, 0)
+        XCTAssertEqual(try encoded(try ArrowIPCReader(url: url).readAll()), expected)
+    }
+
+    /// A full budget gives way to a region read twice while the kept wrappers were not read at all.
+    func testARegionReadTwiceSinceAKeptWrapperWasUsedDisplacesIt() throws {
+        let first = temporaryFile(), second = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: first); try? FileManager.default.removeItem(at: second) }
+        let a = try (0..<2).map { try sample(rows: 40_000, seed: $0) }
+        // The same rows in a second file: its regions have the sizes of the first file's.
+        let b = try (0..<2).map { try sample(rows: 40_000, seed: $0) }
+        try ArrowIPCWriter.write(a, to: first)
+        try ArrowIPCWriter.write(b, to: second)
+        policy(min: 64 << 10, synchronous: true)
+        let pins = PinnedFileRegions.shared
+        for _ in 0..<3 { XCTAssertEqual(try encoded(try ArrowIPCReader(url: first).readAll()), try encoded(a)) }
+        let full = pins.stats
+        XCTAssertGreaterThan(full.pinnedBytes, 0)
+        XCTAssertEqual(full.drops, 0)
+
+        // The budget is exactly what the first file took: nothing of the second fits beside it.
+        policy(min: 64 << 10, synchronous: true, budget: full.pinnedBytes)
+        XCTAssertEqual(pins.stats.pinnedBytes, full.pinnedBytes)
+        // One read of the second file: its regions have been read once, the wrappers stay.
+        XCTAssertEqual(try encoded(try ArrowIPCReader(url: second).readAll()), try encoded(b))
+        XCTAssertEqual(pins.stats.drops, 0)
+        XCTAssertEqual(pins.stats.pins, full.pins)
+        // A second read without the first file having been read between: its wrappers give way.
+        XCTAssertEqual(try encoded(try ArrowIPCReader(url: second).readAll()), try encoded(b))
+        XCTAssertEqual(pins.stats.drops, full.pinnedRegions)
+        XCTAssertEqual(pins.stats.pinnedBytes, full.pinnedBytes)
+        var reader = try ArrowIPCReader(url: second)
+        XCTAssertEqual(try encoded(try reader.readAll()), try encoded(b))
+        XCTAssertTrue(reader.lastBatchWasZeroCopy)
+        // The first file read again, alternating with the second: neither displaces the other now.
+        let settled = pins.stats
+        for _ in 0..<3 {
+            reader = try ArrowIPCReader(url: first)
+            XCTAssertEqual(try encoded(try reader.readAll()), try encoded(a))
+            XCTAssertFalse(reader.lastBatchWasZeroCopy)
+            reader = try ArrowIPCReader(url: second)
+            XCTAssertEqual(try encoded(try reader.readAll()), try encoded(b))
+            XCTAssertTrue(reader.lastBatchWasZeroCopy)
+        }
+        XCTAssertEqual(pins.stats.drops, settled.drops)
+        XCTAssertEqual(pins.stats.pins, settled.pins)
     }
 
     func testAFileWrittenAgainIsReadAfresh() throws {

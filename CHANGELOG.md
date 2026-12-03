@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **The package links with the default build system of Swift 6.4.2.** `swift build`, and a package that
+  depends on ArrowMetal, failed there with `Undefined symbols: _am_rewrite_views`: that build system merges
+  each target into one object first, which makes a hidden C symbol local. The function is now
+  `static inline` in its header. The string-view import that uses it measures the same (10,000,000 rows,
+  one thread: 26.8 ms to 27.0 ms before, 26.8 ms to 27.3 ms after;
+  [Benchmarks/results/view_inline_2026-12-03.csv](Benchmarks/results/view_inline_2026-12-03.csv)).
+- **Kept wrappers are given back when the system runs short of memory, and a small budget no longer
+  thrashes.** Measured under real memory pressure (`memory_pressure -l warn`, M4 Max, macOS 27.2): the
+  memory pressure event the first version waited for did not arrive in 50 s at the warning level, so its
+  wrappers stayed wired. The system's level is now read once a second while any wrapper is kept: in two
+  runs all 16 wrappers were dropped within a second of the warning level appearing, the queries continued
+  as copies (0.041 s and 0.058 s a cycle against 0.020 s), and the wrappers were made again 30 s after the
+  level returned to normal; 502 and 524 cycles, 0 with a different result. A loop over 1,220 MiB with a budget of 1,150 MiB used to
+  make and drop about 63 wrappers a second and serve almost no read from one (0.040 s to 0.047 s a cycle,
+  against 0.042 s to 0.045 s with the policy off); a wrapper is now displaced only by a region read twice
+  while it went unread, and the same loop measures 0.020 s to 0.028 s with no wrapper dropped
+  ([docs/FINDINGS.md](docs/FINDINGS.md), round 29;
+  [Benchmarks/results/ipc_pin_pressure_2026-12-03.txt](Benchmarks/results/ipc_pin_pressure_2026-12-03.txt)).
 - **A query on an Arrow IPC file that has been read before reads it faster: copy first, pin on reuse.**
   A file opened with `scan_ipc` stays mapped for the life of the process, so a later query does not fault
   its pages in again. A buffer of 1 MiB or more that is read a second time is also wrapped in the

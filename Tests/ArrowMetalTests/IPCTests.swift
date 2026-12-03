@@ -1261,7 +1261,13 @@ final class IPCTests: XCTestCase {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let saved = PinnedFileRegions.shared.policy
-        defer { PinnedFileRegions.shared.reset(); PinnedFileRegions.shared.policy = saved }
+        let savedLevel = PinnedFileRegions.shared.pressureLevel
+        PinnedFileRegions.shared.pressureLevel = { 1 }
+        defer {
+            PinnedFileRegions.shared.reset()
+            PinnedFileRegions.shared.policy = saved
+            PinnedFileRegions.shared.pressureLevel = savedLevel
+        }
         var policy = PinnedFileRegions.Policy()
         policy.minimumBytes = 4096
         policy.readsBeforePin = 2

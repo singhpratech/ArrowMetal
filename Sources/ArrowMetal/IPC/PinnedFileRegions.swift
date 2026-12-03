@@ -20,6 +20,19 @@ import Metal
 // writes nothing and loses nothing. Readers of one file also share one mapping, which stays for the
 // life of the process: a later query finds the file's pages already in its address space instead of
 // faulting each one in again, and that alone is the larger part of what a repeated query saves.
+//
+// The budget is kept by admission, not by eviction alone. A region that would take the kept bytes past
+// the budget is wrapped only if enough kept wrappers have gone unread since before its own previous
+// read, that is, it has been read twice while they were not read at all; those are dropped for it.
+// Otherwise it stays a copy. Dropping the least recently used wrapper for every newcomer, the first
+// rule this had, made and dropped about 60 wrappers a second when a loop read slightly more than the
+// budget, served no read from a wrapper, and cost more than the copies (docs/FINDINGS.md, round 29).
+//
+// Memory pressure is read, not waited for. A dispatch memory pressure source is registered, but on
+// macOS 27.2 a command-line process was sent no event through 50 s of the system at its warning
+// level (docs/FINDINGS.md, round 29). So while any wrapper is kept the system's level
+// (`kern.memorystatus_vm_pressure_level`) is read once a second, every wrapper is dropped when it is
+// above normal, and nothing is wrapped again until it has been normal for `pressureHold` seconds.
 
 /// The kept wrappers of every mapped Arrow IPC file this process reads, and the policy that makes them.
 public final class PinnedFileRegions: @unchecked Sendable {
@@ -92,8 +105,11 @@ public final class PinnedFileRegions: @unchecked Sendable {
         let length: Int
         var reads = 0
         var wrapper: MetalArrowBuffer?
+        /// A wrap is scheduled or running; its bytes are counted in `reservedBytes` until it ends.
         var inFlight = false
+        /// The clock at the latest read, and at the read before it (0 when read once).
         var lastUse: UInt64 = 0
+        var previousUse: UInt64 = 0
         init(length: Int) { self.length = length }
     }
 
@@ -102,15 +118,32 @@ public final class PinnedFileRegions: @unchecked Sendable {
     private var files: [File.Identity: File] = [:]
     private var counters = Stats()
     private var clock: UInt64 = 0
+    /// The regions that hold a wrapper now.
+    private var kept: [ObjectIdentifier: Region] = [:]
+    /// Bytes of the wraps scheduled or running.
+    private var reservedBytes = 0
     private let work = DispatchQueue(label: "ArrowMetal.pin", qos: .utility)
     private var pressure: DispatchSourceMemoryPressure?
     private var touchQueues: [ObjectIdentifier: MTLCommandQueue] = [:]
+    /// The once-a-second read of the system's memory pressure level; runs only while a wrapper is kept.
+    private var watch: DispatchSourceTimer?
+    /// When the system was last seen above its normal level (uptime nanoseconds), or 0.
+    private var lastPressure: UInt64 = 0
+    /// Seconds the system has to stay at its normal level after pressure before a region is wrapped again.
+    var pressureHold: Double = 30
+    /// The system's memory pressure level: 1 normal, 2 warning, 4 critical; nil where it cannot be read
+    /// (then only the dispatch source drops the wrappers). Replaceable in tests.
+    var pressureLevel: () -> Int32? = {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 ? level : nil
+    }
     /// How many mapped files are remembered when none of their regions is wrapped.
     private let idleFileLimit = 64
 
     private init() {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: work)
-        source.setEventHandler { [weak self] in self?.dropAll() }
+        source.setEventHandler { [weak self] in self?.pressureSeen() }
         source.resume()
         pressure = source
     }
@@ -131,26 +164,57 @@ public final class PinnedFileRegions: @unchecked Sendable {
     public func reset() {
         lock.lock()
         files.removeAll()
+        kept.removeAll()
         counters = Stats()
+        lastPressure = 0
         lock.unlock()
     }
 
     /// Drops every kept wrapper (memory pressure). The files stay mapped and their read counts stay.
     public func dropAll() {
         lock.lock()
-        for f in files.values {
-            for r in f.regions.values where r.wrapper != nil {
-                r.wrapper = nil
-                counters.drops += 1
-            }
-        }
-        counters.pinnedBytes = 0
-        counters.pinnedRegions = 0
+        for r in kept.values { release(r) }
         lock.unlock()
     }
 
     /// Waits for the wraps scheduled so far (tests and benchmarks).
     public func waitForPending() { work.sync {} }
+
+    // MARK: memory pressure
+
+    /// Reads the system's level. Above normal: drops every wrapper and starts the hold. Returns whether a
+    /// region may be wrapped now.
+    @discardableResult
+    func checkPressure() -> Bool {
+        if let level = pressureLevel(), level > 1 { pressureSeen(); return false }
+        lock.lock(); defer { lock.unlock() }
+        guard lastPressure != 0 else { return true }
+        return Double(DispatchTime.now().uptimeNanoseconds &- lastPressure) / 1e9 >= pressureHold
+    }
+
+    private func pressureSeen() {
+        lock.lock()
+        lastPressure = DispatchTime.now().uptimeNanoseconds
+        lock.unlock()
+        dropAll()
+    }
+
+    /// Lock held. Starts the once-a-second read when the first wrapper is kept.
+    private func startWatch() {
+        guard watch == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: work)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.checkPressure()
+            self.lock.lock()
+            // Nothing kept: nothing to give back, so no reason to keep waking up.
+            if self.counters.pinnedRegions == 0 { self.watch?.cancel(); self.watch = nil }
+            self.lock.unlock()
+        }
+        timer.resume()
+        watch = timer
+    }
 
     // MARK: files
 
@@ -185,13 +249,35 @@ public final class PinnedFileRegions: @unchecked Sendable {
         return file
     }
 
+    /// Lock held. Drops the region's wrapper.
+    private func release(_ r: Region) {
+        guard r.wrapper != nil else { return }
+        r.wrapper = nil
+        kept[ObjectIdentifier(r)] = nil
+        counters.pinnedBytes -= r.length
+        counters.pinnedRegions -= 1
+        counters.drops += 1
+    }
+
+    /// Lock held. Whether `region` may be wrapped within the budget; drops the wrappers it displaces.
+    /// A kept wrapper is displaced only when it has not been read since before the region's previous
+    /// read (the region was read twice while the wrapper was not read at all).
+    private func admit(_ region: Region, budget: Int) -> Bool {
+        var over = counters.pinnedBytes + reservedBytes + region.length - budget
+        if over <= 0 { return true }
+        guard region.length <= budget, region.previousUse != 0 else { return false }
+        let colder = kept.values.filter { $0.lastUse < region.previousUse }.sorted { $0.lastUse < $1.lastUse }
+        guard colder.reduce(0, { $0 + $1.length }) >= over else { return false }
+        for r in colder where over > 0 {
+            over -= r.length
+            release(r)
+        }
+        return true
+    }
+
     /// Lock held.
     private func forget(_ file: File, _ key: File.Identity) {
-        for r in file.regions.values where r.wrapper != nil {
-            counters.pinnedBytes -= r.length
-            counters.pinnedRegions -= 1
-            counters.drops += 1
-        }
+        for r in file.regions.values where r.wrapper != nil { release(r) }
         file.regions.removeAll()
         files[key] = nil
     }
@@ -212,13 +298,12 @@ public final class PinnedFileRegions: @unchecked Sendable {
             region = r
         } else {
             // A second length at the same offset is another buffer (a narrower read of the same bytes): start over.
-            if let old = file.regions[offset], old.wrapper != nil {
-                counters.pinnedBytes -= old.length; counters.pinnedRegions -= 1; counters.drops += 1
-            }
+            if let old = file.regions[offset] { release(old) }
             region = Region(length: length)
             file.regions[offset] = region
         }
         region.reads += 1
+        region.previousUse = region.lastUse
         region.lastUse = clock
         if let w = region.wrapper {
             counters.pinnedReads += 1
@@ -227,10 +312,15 @@ public final class PinnedFileRegions: @unchecked Sendable {
             return w
         }
         counters.copiedReads += 1
-        let schedule = !region.inFlight && region.reads >= p.readsBeforePin && length <= p.budgetBytes
-        if schedule { region.inFlight = true }
+        let schedule = !region.inFlight && region.reads >= p.readsBeforePin && admit(region, budget: p.budgetBytes)
+        if schedule { region.inFlight = true; reservedBytes += length }
         lock.unlock()
 
+        if schedule, !checkPressure() {
+            // The system is short of memory, or was a moment ago: this is not the time to wire more of it.
+            lock.lock(); region.inFlight = false; reservedBytes -= length; lock.unlock()
+            return nil
+        }
         if schedule {
             if p.synchronous {
                 pin(file, region, offset: offset, context: context)
@@ -245,6 +335,11 @@ public final class PinnedFileRegions: @unchecked Sendable {
 
     /// Wraps the region's pages and has the GPU read from them once, which is when the kernel does its work.
     private func pin(_ file: File, _ region: Region, offset: Int, context: MetalContext) {
+        // The wrap may have waited behind others; the system's memory may have run short meanwhile.
+        guard checkPressure() else {
+            lock.lock(); region.inFlight = false; reservedBytes -= region.length; lock.unlock()
+            return
+        }
         // A few bytes past the end so that a kernel reading a bitmap in 32-bit words stays inside the wrapper.
         let slack = Swift.min(8, file.data.count - (offset + region.length))
         let wrapped = MetalArrowBuffer.wrapCovering(file.base.advanced(by: offset), byteCount: region.length + Swift.max(0, slack),
@@ -256,12 +351,15 @@ public final class PinnedFileRegions: @unchecked Sendable {
         }
         lock.lock()
         region.inFlight = false
+        reservedBytes -= region.length
         // The file may have been forgotten, or the region replaced, while the wrap was in flight.
         if let w = made, files[file.identity] === file, file.regions[offset] === region {
             region.wrapper = w
+            kept[ObjectIdentifier(region)] = region
             counters.pins += 1
             counters.pinnedBytes += region.length
             counters.pinnedRegions += 1
+            startWatch()
         }
         lock.unlock()
         trim()
@@ -291,20 +389,13 @@ public final class PinnedFileRegions: @unchecked Sendable {
         cb.waitUntilCompleted()
     }
 
-    /// Drops the least recently used wrappers until the kept bytes fit the budget.
+    /// Drops the least recently used wrappers until the kept bytes fit the budget (a budget made smaller, or
+    /// the policy turned off; admission keeps the kept bytes within an unchanged budget).
     private func trim() {
         lock.lock()
         defer { lock.unlock() }
         let budget = policyValue.enabled ? policyValue.budgetBytes : 0
         guard counters.pinnedBytes > budget else { return }
-        var kept: [(use: UInt64, region: Region)] = []
-        for f in files.values { for r in f.regions.values where r.wrapper != nil { kept.append((r.lastUse, r)) } }
-        kept.sort { $0.use < $1.use }
-        for (_, r) in kept where counters.pinnedBytes > budget {
-            r.wrapper = nil
-            counters.pinnedBytes -= r.length
-            counters.pinnedRegions -= 1
-            counters.drops += 1
-        }
+        for r in kept.values.sorted(by: { $0.lastUse < $1.lastUse }) where counters.pinnedBytes > budget { release(r) }
     }
 }

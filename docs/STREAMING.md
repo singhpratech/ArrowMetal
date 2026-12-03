@@ -114,8 +114,13 @@ does both, in order:
 - A kept wrapper owns no memory: its pages are the file's pages in the buffer cache, wired while the
   wrapper lives. Dropping one writes nothing. The system's wired memory rises by about the bytes kept;
   this process's footprint does not.
-- The bytes kept are bounded (an eighth of physical memory by default; the least recently used go
-  first), and every wrapper is dropped when the system reports memory pressure.
+- The bytes kept are bounded (an eighth of physical memory by default). A region that does not fit is
+  wrapped only if it has been read twice while enough kept wrappers were not read at all; those are
+  dropped for it. Otherwise it stays a copy, so a loop over more than the budget keeps what fits.
+- While any wrapper is kept, the system's memory pressure level is read once a second. Above normal,
+  every wrapper is dropped, and none is made until the level has been normal for 30 s. Measured under
+  real pressure: all dropped within the second the warning level appeared, queries continuing as copies
+  ([FINDINGS.md](FINDINGS.md), round 29).
 
 | Environment variable | Default | |
 | --- | --- | --- |

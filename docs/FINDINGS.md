@@ -2,6 +2,100 @@
 
 Things learned the hard way. Add to this whenever something surprises you.
 
+## Round 30 (2026-12-03): the package did not link with the default build system of Swift 6.4.2
+
+**What.** `swift build` on Swift 6.4.2 (Command Line Tools, macOS 27.2) failed at the link of every
+product that holds the `ArrowMetal` target: `Undefined symbols: _am_rewrite_views`. A package that depends
+on ArrowMetal failed the same way, in a debug build. `swift build --build-system native` linked, as did
+Xcode's Swift 6.3.3.
+
+**Why.** `am_rewrite_views` is the C pass of the chunked string-view import (`Sources/CArrowMetalCopy`).
+Its header declared it `__attribute__((visibility("hidden")))` so that libArrowMetalC would not export
+it. The older build system gives a product's link every object file of every target, where a hidden symbol
+is still visible. The default one of 6.4.2 first merges each target into one object (`ld -r`), and that
+merge makes a hidden symbol local: `nm` shows `T _am_rewrite_views` in `view_rewrite.o` and
+`t _am_rewrite_views` in the merged `CArrowMetalCopy.o`. The Swift target's reference then has nothing to
+bind to.
+
+**Now.** The function is `static inline` in `view_rewrite.h`, so it is compiled into the Swift module that
+calls it and no symbol crosses the two targets; libArrowMetalC still exports none (`nm -gU`: 0). With the
+default build system the package builds all five products, and a scratch package that depends on
+`ArrowMetal` builds and runs in debug and release.
+
+**Speed is level.** Chunked import of a 10,000,000-row `string_view` column, one copy thread, best of 7,
+three alternating rounds per build (`Benchmarks/results/view_inline_2026-12-03.csv`): 1,221 chunks of
+8,192 rows 26.8 ms to 27.0 ms before, 26.8 ms to 27.3 ms after; 16 chunks 17.2 ms to 17.3 ms before,
+17.2 ms to 17.7 ms after. The library built by the default build system measures the same (26.9 ms to
+27.1 ms, 17.3 ms to 17.6 ms).
+
+## Round 29 (2026-12-03): kept wrappers under real memory pressure, and under a budget too small for the loop
+
+**What.** Round 28's kept wrappers are wired memory. This round applies real memory pressure to a process
+that holds them, and gives it a budget smaller than the data it reads. M4 Max, 64 GiB, macOS 27.2; the
+1.28 GB file of round 28 (16 buffers of 76 MiB); a loop that sums each of the four columns, 0.25 s apart
+(`Benchmarks/ipc_pin_pressure.swift`); pressure from `memory_pressure -l warn`, started 15 s in and stopped
+75 s later. Every run: `Benchmarks/results/ipc_pin_pressure_2026-12-03.txt`.
+
+**The memory pressure event did not arrive.** The first version dropped its wrappers from a dispatch
+memory pressure source. The system stood at its warning level for 50 s
+(`kern.memorystatus_vm_pressure_level` = 2, free memory 45%), and the process was sent nothing: 0 drops,
+wired memory 1,490 MiB above the start throughout, every read still served by a wrapper. Two programs that
+do nothing but listen (`Benchmarks/memory_pressure_listen.swift`), one of them holding 3,000 MiB, were
+sent no event either, in 55 s at the warning level.
+
+**The level can be read.** `kern.memorystatus_vm_pressure_level` is readable without privileges. While any
+wrapper is kept the library now reads it once a second; above normal, every wrapper is dropped, and none
+is made until the level has been normal for 30 s. The dispatch source stays registered as well. The same
+run, twice, with the level read (the second run is the final build):
+
+| | Event only | Level read, run 1 | Level read, run 2 |
+|---|---:|---:|---:|
+| Warning level first seen | 39.9 s | 31.0 s | 33.8 s |
+| All 16 wrappers dropped | never | 32.0 s | 33.8 s |
+| Wired memory against the start, before pressure (median) | 1,403 MiB | 1,396 MiB | 1,158 MiB |
+| Wired memory against the start, at the warning level (median) | 1,493 MiB | 345 MiB | 100 MiB |
+| A cycle with wrappers (median) | 0.020 s | 0.022 s | 0.020 s |
+| A cycle at the warning level (median) | 0.021 s, wrappers kept | 0.058 s, copies | 0.041 s, copies |
+| Warning level last seen | 90.3 s | 90.0 s | 90.2 s |
+| Wrappers made again | | 120.2 s | 120.3 s |
+| Cycles, and cycles with a different sum | 545, 0 | 502, 0 | 524, 0 |
+
+Wired memory is the system's, so the program that applies the pressure and the compressor move it as well;
+with the policy off the same loop stands 330 MiB above its start (round 28).
+
+**A budget slightly too small made the policy slower than no policy.** The first version dropped the least
+recently used wrapper for every newcomer. A loop over 1,220 MiB with a budget of 1,150 MiB then made and
+dropped about 63 wrappers a second and served 0 to 9 of some 1,250 reads from one: each region lost its
+wrapper just before its turn came round again. Two runs of each:
+
+| Loop over 1,220 MiB | Cycle | Kernel CPU time per cycle | Reads served by a wrapper |
+|---|---:|---:|---:|
+| Policy off | 0.042 s, 0.045 s | 0.012 s | none |
+| Budget 8 GiB (everything fits) | 0.025 s, 0.027 s | 0.013 s, 0.016 s | all but the first 32 |
+| Budget 1,150 MiB | 0.040 s, 0.047 s | 0.032 s, 0.036 s | 9 and 0 |
+| Budget 640 MiB | 0.057 s, 0.076 s | 0.044 s, 0.055 s | 0 |
+
+**Admission instead.** A region that would take the kept bytes past the budget is now wrapped only if
+enough kept wrappers have gone unread since before its own previous read, that is, it has been read twice
+while they were not read at all; those are dropped for it. Otherwise it stays a copy. In a loop every kept
+wrapper is read between two reads of any other region, so the kept set stays as it is. A file that stops
+being read gives way after two reads of another. Three runs of each:
+
+| Loop over 1,220 MiB | Cycle | Wrappers made and dropped after the start | Reads served by a wrapper |
+|---|---:|---:|---:|
+| Policy off | 0.042 s, 0.042 s, 0.046 s | | none |
+| Budget 8 GiB (everything fits) | 0.020 s, 0.026 s, 0.020 s | 0 | all but the first 32 |
+| Budget 1,150 MiB | 0.022 s, 0.028 s, 0.020 s | 0 | 1,290 of 1,408 |
+| Budget 640 MiB | 0.030 s, 0.037 s, 0.030 s | 0 | 664 of 1,360 |
+
+**Checked.** Every cycle of every run returned the sums of the first (0 different in 545, 502 and 524
+cycles under pressure). Tests set the level by hand: wrappers dropped and none made at the warning and
+critical levels, none made inside the hold, made again after it; a loop larger than the budget keeps what
+fits with 0 drops; a region read twice displaces wrappers that went unread.
+
+**To improve.** One Mac with 64 GiB, the warning level only. The critical level, and a Mac with 8 GiB,
+have no run.
+
 ## Round 28 (2026-12-03): wrapping a mapped file's pages for the GPU costs more than copying them, once
 
 **What.** Whether a buffer of a memory-mapped Arrow IPC file should reach the GPU as a copy into a shared
@@ -65,8 +159,8 @@ second, which shares the machine with the background wrap, measures 0.016 s agai
 **The price is wired memory.** With every column of the file kept, the system's wired memory stands
 1,162 MiB above where it started, against 330 MiB with the policy off (the pool's shared buffers). The
 process's own footprint is the same, 346 MB and 345 MB (`Benchmarks/results/ipc_pin_wired_2026-12-03.txt`).
-The bytes kept are bounded at an eighth of physical memory, least recently used first, and all of them are
-dropped on a memory pressure notice.
+The bytes kept are bounded at an eighth of physical memory. How the bound is kept, and what happens when
+the system runs short of memory, were measured afterwards and both changed: round 29.
 
 **The file needs no special layout.** A wrapper covers the whole pages that hold a buffer and is bound at
 the buffer's offset inside the first, so Arrow's 8-byte body alignment is enough.
