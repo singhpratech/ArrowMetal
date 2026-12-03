@@ -73,6 +73,14 @@ public final class StreamQuery {
         return e
     }
 
+    /// Tells the source which columns this query reads: `extra`, plus whatever the filter names. A
+    /// terminal that returns whole rows does not call this, and the source reads every column.
+    private func readOnly(_ extra: [String]) {
+        var cols = Set(extra)
+        if let f = filterExpr { cols.formUnion(f.referencedColumns) }
+        source.setColumnProjection(cols)
+    }
+
     /// The filter+project query for the streaming terminals, given the batch's own column names.
     func projectionQuery(names: [String]) -> ExprQuery {
         var b = ExprQueryBuilder()
@@ -86,6 +94,7 @@ public final class StreamQuery {
     /// Streams filtered and projected rows into `sink`.
     @discardableResult
     public func sink(_ s: StreamSink) throws -> StreamResult {
+        if let p = projections { readOnly(p.flatMap { $0.1.referencedColumns }) }
         let op = LazyProjectOperator(query: self, sink: s)
         return try executor().run(op)
     }
@@ -108,6 +117,7 @@ public final class StreamQuery {
     public func aggregate(_ specs: [StreamAggregate], hllPrecision: Int = 14, ddof: Int = 0) throws -> StreamResult {
         let op = StreamAggregateOperator(specs, filter: filterExpr, hllPrecision: hllPrecision)
         op.ddof = ddof
+        readOnly(specs.compactMap(\.column))
         return try executor().run(op)
     }
 
@@ -141,6 +151,7 @@ public final class StreamQuery {
                         ddof: Int = 0) throws -> StreamResult {
         let op = StreamGroupByOperator(keys: keys, aggregates: aggs, filter: filterExpr, denseKeyCount: denseKeyCount)
         op.ddof = ddof
+        readOnly(keys + aggs.compactMap(\.column))
         return try executor().run(op)
     }
 
@@ -156,8 +167,9 @@ public final class StreamQuery {
 
     /// The same, with the pipeline statistics attached (the shape the C ABI returns).
     public func quantileResult(_ column: String, _ qs: [Double], compression: Int = 1000) throws -> StreamResult {
-        try executor().run(StreamQuantileOperator(column: column, quantiles: qs,
-                                                  compression: compression, filter: filterExpr))
+        readOnly([column])
+        return try executor().run(StreamQuantileOperator(column: column, quantiles: qs,
+                                                         compression: compression, filter: filterExpr))
     }
 
     /// External sort: sorted runs to `scratch`, then a k-way merge into `sink`.

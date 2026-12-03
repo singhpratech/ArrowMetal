@@ -1,0 +1,42 @@
+# Apple M4 Max, macOS 27.2, pyarrow 26.0.0. before: main at 27a578b; after: the IPC source reading only the columns the query uses.
+40,000,000 rows, 4 columns, 1280 MB; 2 warm-ups then 9 runs, sides alternating
+
+sum(b)  prefetch=3  results equal: True  (19998799.47231618)
+  before wall 0.100 s (best 0.097)  read 0.095  gpu 0.025  CPU 0.119  faults 78,133   all: 0.101 0.098 0.097 0.102 0.099 0.103 0.101 0.100 0.098
+  after  wall 0.029 s (best 0.028)  read 0.026  gpu 0.014  CPU 0.046  faults 19,619   all: 0.028 0.029 0.029 0.028 0.029 0.029 0.032 0.031 0.029
+  median 3.44x, best against best 3.43x
+
+sum(b)  prefetch=0  results equal: True  (19998799.47231618)
+  before wall 0.124 s (best 0.123)  read 0.093  gpu 0.026  CPU 0.117  faults 78,129   all: 0.124 0.123 0.124 0.125 0.124 0.127 0.126 0.124 0.125
+  after  wall 0.042 s (best 0.041)  read 0.025  gpu 0.013  CPU 0.044  faults 19,616   all: 0.041 0.041 0.043 0.043 0.042 0.041 0.043 0.041 0.042
+  median 2.98x, best against best 2.98x
+
+filter(a > 2^39).sum(d)  prefetch=3  results equal: True  (9998917.896067947)
+  before wall 0.097 s (best 0.097)  read 0.092  gpu 0.026  CPU 0.115  faults 78,131   all: 0.097 0.099 0.097 0.097 0.097 0.101 0.099 0.097 0.098
+  after  wall 0.052 s (best 0.051)  read 0.048  gpu 0.015  CPU 0.069  faults 39,107   all: 0.052 0.073 0.051 0.051 0.053 0.057 0.052 0.052 0.053
+  median 1.87x, best against best 1.88x
+
+filter(a > 2^39).sum(d)  prefetch=0  results equal: True  (9998917.896067947)
+  before wall 0.125 s (best 0.123)  read 0.092  gpu 0.028  CPU 0.115  faults 78,129   all: 0.125 0.128 0.125 0.123 0.138 0.125 0.125 0.136 0.125
+  after  wall 0.066 s (best 0.065)  read 0.047  gpu 0.015  CPU 0.068  faults 39,105   all: 0.067 0.072 0.066 0.065 0.067 0.066 0.065 0.066 0.066
+  median 1.90x, best against best 1.90x
+
+group_by(c).sum(b)  prefetch=3  results equal: True  ([1000, '19720.24255842267', '19825.823078872643', '19952.9104548251', '19998799.472316172'])
+  before wall 0.166 s (best 0.157)  read 0.096  gpu 0.157  CPU 0.226  faults 78,135   all: 0.168 0.158 0.165 0.157 0.168 0.168 0.166 0.165 0.166
+  after  wall 0.157 s (best 0.097)  read 0.052  gpu 0.151  CPU 0.178  faults 39,154   all: 0.140 0.097 0.152 0.097 0.167 0.166 0.163 0.161 0.157
+  median 1.06x, best against best 1.62x
+
+group_by(c).sum(b)  prefetch=0  results equal: True  ([1000, '19720.24255842267', '19825.823078872643', '19952.9104548251', '19998799.472316172'])
+  before wall 0.292 s (best 0.229)  read 0.101  gpu 0.185  CPU 0.244  faults 78,134   all: 0.229 0.274 0.276 0.303 0.305 0.293 0.285 0.324 0.292
+  after  wall 0.236 s (best 0.216)  read 0.054  gpu 0.174  CPU 0.193  faults 39,152   all: 0.217 0.216 0.237 0.251 0.220 0.237 0.231 0.236 0.245
+  median 1.24x, best against best 1.06x
+
+count()  prefetch=3  results equal: True  (40000000)
+  before wall 0.103 s (best 0.101)  read 0.097  gpu 0.019  CPU 0.120  faults 78,131   all: 0.102 0.103 0.101 0.101 0.101 0.104 0.105 0.108 0.108
+  after  wall 0.031 s (best 0.030)  read 0.028  gpu 0.008  CPU 0.041  faults 19,576   all: 0.030 0.031 0.030 0.030 0.032 0.030 0.035 0.034 0.033
+  median 3.30x, best against best 3.39x
+
+count()  prefetch=0  results equal: True  (40000000)
+  before wall 0.141 s (best 0.139)  read 0.104  gpu 0.032  CPU 0.133  faults 78,129   all: 0.142 0.139 0.144 0.140 0.141 0.140 0.146 0.140 0.150
+  after  wall 0.060 s (best 0.039)  read 0.029  gpu 0.028  CPU 0.051  faults 19,574   all: 0.072 0.063 0.041 0.039 0.081 0.060 0.078 0.041 0.040
+  median 2.33x, best against best 3.57x

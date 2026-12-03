@@ -413,6 +413,11 @@ public final class ArrowIPCReader {
     public private(set) var lastBatchWasZeroCopy = false
     /// Scratch flag used while a batch is being materialised.
     private var borrowedAny = false
+    /// When set, a batch holds only the top-level columns named here, in schema order, and the buffers
+    /// of every other column are neither copied nor decompressed. `schema` still describes the whole
+    /// source. A projection that names none of the source's columns keeps the first one, so a batch
+    /// always carries its row count.
+    public var columnProjection: Set<String>?
 
     public convenience init(data: Data, context: MetalContext = .shared) throws {
         try self.init(data: data, allowZeroCopy: false, context: context)
@@ -849,11 +854,41 @@ public final class ArrowIPCReader {
         lastBatchWasZeroCopy = false
         borrowedAny = false
         try materialiseDictionaries(upTo: dictionaryCount, raw: raw)
-        let body = try messageBody(parts, raw: raw, bodyOffset: bodyOffset, fields: schema.fields)
+        // Which top-level columns to build, and which body buffers those own. A column left out keeps its
+        // field nodes and buffers in the message; the cursor steps over them.
+        var keepField: [Bool]? = nil
+        var keepBuffer: [Bool]? = nil
+        var extents: [(nodes: Int, buffers: Int, views: Int)] = []
+        if let wanted = columnProjection, schema.fields.contains(where: { !wanted.contains($0.name) }) {
+            var keep = schema.fields.map { wanted.contains($0.name) }
+            if !keep.contains(true), !keep.isEmpty { keep[0] = true }
+            var buffers: [Bool] = []
+            var view = 0
+            for (field, kept) in zip(schema.fields, keep) {
+                let e = ArrowIPCByteSwap.extent(of: field, variadicCounts: parts.variadicCounts, from: view)
+                extents.append(e)
+                view += e.views
+                buffers += Array(repeating: kept, count: e.buffers)
+            }
+            keepField = keep
+            keepBuffer = buffers
+        }
+        let body = try messageBody(parts, raw: raw, bodyOffset: bodyOffset, fields: schema.fields, keep: keepBuffer)
         let cursor = ArrowIPCCursor(nodes: parts.nodes, body: body, variadicCounts: parts.variadicCounts)
         var columns: [AnyMetalArray] = []
+        var names: [String] = []
         columns.reserveCapacity(schema.fields.count)
-        for field in schema.fields {
+        for (i, field) in schema.fields.enumerated() {
+            if let keep = keepField, !keep[i] {
+                // Not read, but still checked for the one thing that needs no buffer: its row count.
+                let node = try cursor.peekNode(field.name)
+                guard node.length == length else {
+                    throw ArrowIPCError.malformed("column '\(field.name)' has \(node.length) values in a \(length) row batch")
+                }
+                try cursor.skip(nodes: extents[i].nodes, buffers: extents[i].buffers, views: extents[i].views, field.name)
+                continue
+            }
+            names.append(field.name)
             let column = try buildColumn(field: field, cursor: cursor)
             // Only a nested child may have a length of its own; every top-level column is the batch's.
             guard column.length == length else {
@@ -876,7 +911,7 @@ public final class ArrowIPCReader {
                 "record batch declares \(parts.variadicCounts.count) variadic buffer counts but the schema has \(cursor.variadicIndex) view fields")
         }
         lastBatchWasZeroCopy = borrowedAny
-        return try MetalRecordBatch(names: schema.fields.map(\.name), columns: columns)
+        return try MetalRecordBatch(names: names, columns: columns)
     }
 
     // MARK: message body
@@ -886,15 +921,19 @@ public final class ArrowIPCReader {
     /// A big-endian source is copied buffer by buffer into shared memory (after decompression, when there
     /// is a codec) and byte swapped there, following the pre-order of `fields`: the columns the body holds
     /// (for a dictionary batch, the dictionary's value field).
+    ///
+    /// `keep`, when given, has one flag per body buffer: a buffer whose flag is false belongs to a column
+    /// the projection left out, and is neither decompressed nor copied (an empty buffer stands in for it).
     private func messageBody(_ parts: RecordBatchParts, raw: UnsafeRawBufferPointer, bodyOffset: Int,
-                             fields: [ArrowIPCField]) throws -> ArrowIPCMessageBody {
+                             fields: [ArrowIPCField], keep: [Bool]? = nil) throws -> ArrowIPCMessageBody {
+        func kept(_ i: Int) -> Bool { keep.map { i < $0.count ? $0[i] : true } ?? true }
         var plain: [MetalArrowBuffer]? = nil
         if let codec = parts.codec {
-            plain = try decompress(codec, parts.buffers, raw: raw, bodyOffset: bodyOffset)
+            plain = try decompress(codec, parts.buffers, raw: raw, bodyOffset: bodyOffset, keep: keep)
         }
         if isBigEndian {
-            let buffers = try plain ?? parts.buffers.map { b in
-                guard b.length > 0, let base = raw.baseAddress else {
+            let buffers = try plain ?? parts.buffers.enumerated().map { i, b in
+                guard kept(i), b.length > 0, let base = raw.baseAddress else {
                     return try MetalArrowBuffer.allocate(byteCount: 0, context: context)
                 }
                 return try MetalArrowBuffer.copy(from: base.advanced(by: bodyOffset + b.offset), byteCount: b.length,
@@ -911,7 +950,7 @@ public final class ArrowIPCReader {
     /// codec's own bytes — or, when that length is -1, the uncompressed bytes themselves (which is what a
     /// writer emits for a buffer compression would not shrink). A zero-length buffer carries no prefix.
     private func decompress(_ codec: ArrowIPCCodec, _ buffers: [ArrowIPCBodyBuffer],
-                            raw: UnsafeRawBufferPointer, bodyOffset: Int) throws -> [MetalArrowBuffer] {
+                            raw: UnsafeRawBufferPointer, bodyOffset: Int, keep: [Bool]? = nil) throws -> [MetalArrowBuffer] {
         guard let base = raw.baseAddress else { throw ArrowIPCError.truncated("empty source") }
         if codec == .zstd && !Zstd.isAvailable {
             throw ArrowIPCError.unsupported(
@@ -919,6 +958,7 @@ public final class ArrowIPCReader {
                 + "framework does not implement. Install it (brew install zstd) or point ARROWMETAL_ZSTD at libzstd.1.dylib.")
         }
         return try buffers.enumerated().map { i, b in
+            if let keep, i < keep.count, !keep[i] { return try MetalArrowBuffer.allocate(byteCount: 0, context: context) }
             guard b.length > 0 else { return try MetalArrowBuffer.allocate(byteCount: 0, context: context) }
             guard b.length >= 8 else {
                 throw ArrowIPCError.malformed("compressed buffer \(i) is \(b.length) bytes, too short for a length prefix")
@@ -1661,6 +1701,25 @@ final class ArrowIPCCursor {
         }
         defer { nodeIndex += 1 }
         return nodes[nodeIndex]
+    }
+
+    /// The next field node, without consuming it.
+    func peekNode(_ name: String) throws -> (length: Int, nullCount: Int) {
+        guard nodeIndex < nodes.count else {
+            throw ArrowIPCError.malformed("the batch has no field node for column '\(name)'")
+        }
+        return nodes[nodeIndex]
+    }
+
+    /// Steps over a whole column that is not being read: its field nodes, buffers and variadic counts.
+    func skip(nodes n: Int, buffers b: Int, views v: Int, _ name: String) throws {
+        guard nodeIndex + n <= nodes.count, bufferIndex + b <= body.buffers.count,
+              variadicIndex + v <= variadicCounts.count else {
+            throw ArrowIPCError.malformed("the batch is missing field nodes or buffers for column '\(name)'")
+        }
+        nodeIndex += n
+        bufferIndex += b
+        variadicIndex += v
     }
 
     /// The indices of the next `count` Arrow buffers, which belong to `name`.

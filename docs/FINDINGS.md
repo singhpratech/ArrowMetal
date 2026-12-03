@@ -2,6 +2,48 @@
 
 Things learned the hard way. Add to this whenever something surprises you.
 
+## Round 27 (2026-12-03): the Arrow IPC source copied columns no query used
+
+**What.** `am.scan_ipc(path).sum("b")` on a file of four columns copied all four into shared memory for
+every batch and used one. The copy was the larger part of the query: 0.095 s of read time in a 0.100 s
+query, against 0.025 s in the GPU stage. M4 Max, macOS 27.2, pyarrow 26.0.0 as the writer, 40,000,000 rows
+in batches of 1,000,000, 1.28 GB. Runs: `Benchmarks/results/ipc_projection_2026-12-03.txt`
+(`Benchmarks/ipc_projection_bench.py`: two library builds, one worker process each, the same query in turn
+with the order alternating, 2 warm-ups and 9 recorded runs).
+
+**The streaming terminals know their columns before the first batch.** An aggregate reads its aggregate
+columns and whatever its filter names; a group-by adds its keys; a quantile reads one column; a sink with a
+`select` or `project` reads what its expressions name. `StreamQuery` now passes that set to the source
+(`BatchSource.setColumnProjection`), and an IPC source passes it to `ArrowIPCReader.columnProjection`.
+Sources that cannot leave columns unread (an `ArrowArrayStream`, an in-memory table) ignore it. A terminal
+that returns whole rows (a sink without a `select`, top-k, sort, join) does not set it.
+
+**Skipping a column is counting, not parsing.** A record batch message lists field nodes and buffers in
+schema pre-order, so the reader steps over a column by the number of nodes, buffers and variadic counts its
+type owns (the same walk the big-endian reader uses to plan byte swaps). The skipped buffers are not
+decompressed either. The skipped column's row count is still checked against the batch.
+
+| Query on the 4-column file | Before | After | |
+|---|---:|---:|---:|
+| `sum(b)` | 0.100 s | 0.029 s | 3.4x |
+| `count()` | 0.103 s | 0.031 s | 3.3x |
+| `filter(a > 2^39).sum(d)` | 0.097 s | 0.052 s | 1.9x |
+| `group_by(c).sum(b)` | 0.166 s | 0.157 s | about level |
+
+Medians of 9; best against best gives 3.4x, 3.4x, 1.9x and 1.6x. The group-by's runs spread from 0.097 s
+to 0.168 s on both sides, and its GPU stage (0.15 s) is the larger part, so the read saved does not show in
+the median. Page faults per query fall with the bytes read: 78,133 to 19,619 for the sum.
+
+**`count()` still reads one column.** A batch carries its row count through its columns, so a projection
+that names no column keeps the first one.
+
+**Checked.** For every single column, every pair and the whole set, the projected read equals the full read
+column for column (compared as the bytes our own writer produces for the column): on files written by
+ArrowMetal in both formats, on pyarrow files with list, nested list, fixed-size list, struct, dictionary,
+string view, binary view, decimal128, large string and timestamp columns, plain, LZ4 and ZSTD, and on a
+corpus of 883 IPC files. The streaming terminals return the same results over a file as over the same
+batches in memory.
+
 ## Round 26 (2026-11-22): Apache Spark on the GPU
 
 **What.** A Spark SQL extension (`spark/`) that replaces Spark's `SortExec` on one key with a GPU sort, and

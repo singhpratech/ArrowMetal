@@ -97,6 +97,37 @@ enum ArrowIPCByteSwap {
         return out
     }
 
+    /// How much of a record batch message one field's whole subtree takes: its field nodes, its body
+    /// buffers and its variadic buffer counts, for a reader that steps over the column without reading
+    /// it. `from` is the index of the field's first entry in `variadicCounts`.
+    static func extent(of field: ArrowIPCField, variadicCounts: [Int],
+                       from: Int) -> (nodes: Int, buffers: Int, views: Int) {
+        func count(_ f: ArrowIPCField) -> (nodes: Int, views: Int) {
+            func sum(_ children: [ArrowIPCField]) -> (nodes: Int, views: Int) {
+                children.reduce((nodes: 1, views: 0)) { acc, c in
+                    let x = count(c)
+                    return (acc.nodes + x.nodes, acc.views + x.views)
+                }
+            }
+            switch f.type {
+            case .dictionary: return (1, 0)          // the values travel in the dictionary batch
+            case .utf8View, .binaryView: return (1, 1)
+            case .list(let item), .largeList(let item), .listView(let item), .largeListView(let item),
+                 .fixedSizeList(let item, _), .map(let item, _):
+                return sum([item])
+            case .structure(let children), .union(_, _, let children):
+                return sum(children)
+            case .runEndEncoded(let ends, let values):
+                return sum([ends, values])
+            default:
+                return (1, 0)
+            }
+        }
+        let c = count(field)
+        let tail = from < variadicCounts.count ? Array(variadicCounts[from...]) : []
+        return (c.nodes, plan([field], variadicCounts: tail).count, c.views)
+    }
+
     /// Swaps `buffers` in place according to `plan`. Extra buffers on either side are left for the
     /// reader's own buffer accounting to reject.
     static func apply(_ plan: [Kind], to buffers: [MetalArrowBuffer]) {

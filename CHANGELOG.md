@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Streamed Arrow IPC queries read only the columns they use.** An aggregate, group-by or quantile over
+  `scan_ipc`, and a sink with a `select`, now tells the source which columns it reads; the buffers of the
+  other columns are neither copied nor decompressed. Before, every column of every batch was copied. On a
+  1.28 GB file of four columns (40,000,000 rows), old against new with the same results: sum of one column
+  0.100 s to 0.029 s (3.4x), count 0.103 s to 0.031 s (3.3x), a filter on one column with a sum of another
+  0.097 s to 0.052 s (1.9x), a group-by on one column summing another 0.166 s to 0.157 s (about level; the
+  GPU stage is the larger part there). A query that returns whole rows reads every column as before.
+  `ArrowIPCReader.columnProjection` and `BatchSource.setColumnProjection` are the Swift entry points
+  ([Benchmarks/results/ipc_projection_2026-12-03.txt](Benchmarks/results/ipc_projection_2026-12-03.txt)).
 - **The first benchmark from another Mac.** docs/BENCHMARKS.md has a section for results submitted from other
   Macs; its first entry is an Apple M5 Max at 10,000,000 rows on 0.6.1 (#3, submitted by selasley): sum 6.87x,
   filter 3.33x, sort 4.12x and group-by sum 1.46x against the fastest CPU number on each row.

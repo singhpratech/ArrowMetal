@@ -26,9 +26,14 @@ public protocol BatchSource: AnyObject {
     var bytesRead: Int64 { get }
     /// Total bytes the source expects to read, or 0 when unknown.
     var totalBytes: Int64 { get }
+    /// Tells the source which top-level columns the query reads, before the first batch is pulled. A
+    /// source that can leave the others unread does so (an Arrow IPC file skips their buffers); any
+    /// other source ignores it and returns every column. `nil` means every column.
+    func setColumnProjection(_ columns: Set<String>?)
 }
 
 extension BatchSource {
+    public func setColumnProjection(_ columns: Set<String>?) {}
     public var streamSchema: ArrowIPCSchema? { nil }
     public var bytesRead: Int64 { 0 }
     public var totalBytes: Int64 { 0 }
@@ -118,6 +123,8 @@ public final class IPCFileSource: BatchSource {
         advisedTo = start + count
     }
 
+    public func setColumnProjection(_ columns: Set<String>?) { reader.columnProjection = columns }
+
     public func nextBatch() throws -> MetalRecordBatch? {
         guard index < reader.batchCount else { return nil }
         let b = try reader.batch(at: index)
@@ -149,6 +156,12 @@ public final class IPCDirectorySource: BatchSource {
     private let context: MetalContext
     private var readBefore: Int64 = 0
     private let total: Int64
+    private var projection: Set<String>?
+
+    public func setColumnProjection(_ columns: Set<String>?) {
+        projection = columns
+        current?.setColumnProjection(columns)
+    }
 
     public var streamSchema: ArrowIPCSchema? { schema }
     public var bytesRead: Int64 { readBefore + (current?.bytesRead ?? 0) }
@@ -190,6 +203,7 @@ public final class IPCDirectorySource: BatchSource {
             fileIndex += 1
             guard fileIndex < urls.count else { return nil }
             let s = try IPCFileSource(url: urls[fileIndex], context: context)
+            s.setColumnProjection(projection)
             if schema == nil { schema = s.streamSchema }
             current = s
         }
@@ -304,6 +318,12 @@ public final class PrefetchingSource: BatchSource {
         self.inner = inner
         self.depth = Swift.max(1, depth)
         self.budgetBytes = Swift.max(1 << 20, budgetBytes)
+    }
+
+    /// Passed on only before the read thread starts: batches already in flight keep their columns.
+    public func setColumnProjection(_ columns: Set<String>?) {
+        guard thread == nil else { return }
+        inner.setColumnProjection(columns)
     }
 
     private func start() {
@@ -467,6 +487,14 @@ public final class ParallelIPCSource: BatchSource {
     private var read: Int64 = 0
     private let total: Int64
     private var schemaFound: ArrowIPCSchema?
+    private var projection: Set<String>?
+
+    /// Applies to files opened from now on; set before the first batch is pulled.
+    public func setColumnProjection(_ columns: Set<String>?) {
+        lock.lock(); defer { lock.unlock() }
+        guard !started else { return }
+        projection = columns
+    }
 
     /// Nanoseconds summed across the reader threads, so it can exceed wall time — which is the point.
     public private(set) var readNanos: UInt64 = 0
@@ -524,6 +552,8 @@ public final class ParallelIPCSource: BatchSource {
         while let url = claimFile() {
             do {
                 let source = try IPCFileSource(url: url, context: context)
+                lock.lock(); let wanted = projection; lock.unlock()
+                source.setColumnProjection(wanted)
                 while true {
                     lock.lock()
                     // The queue is shared, so the depth is per reader and multiplied out here.
