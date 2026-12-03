@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-02T14:29:52Z",
+ "as_of": "2026-12-03T18:54:37Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -960,11 +960,31 @@
      "text": "@adamreeve I did another pass on this (sorry), could you take another look?",
      "url": "https://github.com/apache/arrow/pull/55293#issuecomment-7332681583",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "review",
+     "at": "2026-12-03T03:19:47Z",
+     "actor": "adamreeve",
+     "association": "contributor",
+     "state": "commented",
+     "text": "The new changes mostly look good to me thanks Rok. The C++ format check is failing though",
+     "inline": 1,
+     "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6163139600",
+     "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "pr_comment",
+     "at": "2026-12-03T14:39:42Z",
+     "actor": "rok",
+     "association": "member",
+     "text": "@felipecrv would you happen to have time to take a look at this before we merge?",
+     "url": "https://github.com/apache/arrow/pull/55293#issuecomment-7381818810",
+     "pr": "https://github.com/apache/arrow/pull/55293"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-02T02:17:44Z",
+   "last_activity": "2026-12-03T14:39:42Z",
    "pulse": true
   },
   {
