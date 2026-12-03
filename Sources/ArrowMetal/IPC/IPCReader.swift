@@ -381,9 +381,9 @@ final class ArrowIPCSourceHolder {
 /// let batches = try ArrowIPCReader(url: url).readAll()
 /// ```
 ///
-/// A file opened by URL is memory mapped; each batch's buffers are copied into Metal shared
-/// memory (Arrow only aligns body buffers to 8 bytes, and `MTLBuffer` needs page alignment to
-/// wrap memory without a copy, so the zero-copy path almost never applies to a mapped file).
+/// A file opened by URL is memory mapped. The first times a buffer of it is read it is copied into
+/// Metal shared memory; a buffer read again is served from a wrapper of the file's own pages kept from
+/// then on (`PinnedFileRegions`: copy first, pin on reuse).
 public final class ArrowIPCReader {
     /// The schema every batch in the source conforms to.
     public let schema: ArrowIPCSchema
@@ -397,6 +397,8 @@ public final class ArrowIPCReader {
 
     private let data: Data
     private let holder: ArrowIPCSourceHolder
+    /// The shared mapping this reader was opened on, when it was opened by URL.
+    private let file: PinnedFileRegions.File?
     private let messages: [ArrowIPCMessageRef]
     /// `DictionaryBatch` messages, in the order they appear (stream) or the footer lists them (file).
     private let dictionaryMessages: [ArrowIPCMessageRef]
@@ -407,9 +409,8 @@ public final class ArrowIPCReader {
     /// How many dictionary messages `dictionaries` reflects, counting from the first.
     private var appliedDictionaries = 0
     private let context: MetalContext
-    /// Borrow mapped pages instead of copying when they happen to be page aligned.
-    private let allowZeroCopy: Bool
-    /// Set when the last batch built borrowed at least one buffer instead of copying it.
+    /// Set when the last batch built took at least one buffer from a kept wrapper of the file's own pages
+    /// instead of copying it.
     public private(set) var lastBatchWasZeroCopy = false
     /// Scratch flag used while a batch is being materialised.
     private var borrowedAny = false
@@ -420,22 +421,27 @@ public final class ArrowIPCReader {
     public var columnProjection: Set<String>?
 
     public convenience init(data: Data, context: MetalContext = .shared) throws {
-        try self.init(data: data, allowZeroCopy: false, context: context)
+        try self.init(data: data, context: context, file: nil)
     }
 
     /// Memory maps `url` and parses its schema and message index.
+    ///
+    /// Readers of one file share its mapping (`PinnedFileRegions`), so a region of the file that has been
+    /// read before can be served from a wrapper kept from an earlier read instead of being copied again.
     public convenience init(url: URL, context: MetalContext = .shared) throws {
-        let mapped = try Data(contentsOf: url, options: .alwaysMapped)
-        try self.init(data: mapped, allowZeroCopy: true, context: context)
+        if let file = try PinnedFileRegions.shared.open(url) {
+            try self.init(data: file.data, context: context, file: file)
+        } else {
+            let mapped = try Data(contentsOf: url, options: .alwaysMapped)
+            try self.init(data: mapped, context: context, file: nil)
+        }
     }
 
-    private init(data: Data, allowZeroCopy: Bool, context: MetalContext) throws {
+    private init(data: Data, context: MetalContext, file: PinnedFileRegions.File?) throws {
         self.data = data
-        self.holder = ArrowIPCSourceHolder(data)
+        self.holder = file?.holder ?? ArrowIPCSourceHolder(data)
+        self.file = file
         self.context = context
-        // Inline `Data` storage would not survive the pointer escaping `withUnsafeBytes`;
-        // only a mapped or heap allocation (which is what a real IPC payload is) may be borrowed.
-        self.allowZeroCopy = allowZeroCopy && data.count >= 65536
         let parsed = try data.withUnsafeBytes { raw in try ArrowIPCReader.scan(raw) }
         self.format = parsed.format
         self.schema = parsed.schema
@@ -1009,10 +1015,14 @@ public final class ArrowIPCReader {
         if let plain = body.plain { return plain[i].view(byteOffset: 0, byteCount: need) }
         guard let base = body.raw.baseAddress else { throw ArrowIPCError.truncated("empty source") }
         let src = base.advanced(by: body.offset + body.buffers[i].offset)
-        if allowZeroCopy {
-            let (buf, zeroCopy) = try MetalArrowBuffer.wrapOrCopy(src, byteCount: need, keepAlive: holder, context: context)
-            if zeroCopy { borrowedAny = true }
-            return buf
+        // Copy first, pin on reuse: a region read before may have a wrapper kept from then. A single use
+        // is a copy even where the file's layout would allow a borrow, because wrapping mapped pages
+        // costs more than copying them once (docs/FINDINGS.md, round 28).
+        if let file,
+           let kept = PinnedFileRegions.shared.acquire(file, offset: body.offset + body.buffers[i].offset, length: need,
+                                                       context: context) {
+            borrowedAny = true
+            return kept
         }
         return try MetalArrowBuffer.copy(from: src, byteCount: need, context: context)
     }

@@ -1,0 +1,90 @@
+# Apple M4 Max, macOS 27.2, pyarrow 26.0.0. before: main at dd277eb.
+40,000,000 rows in batches of 1,000,000, 4 columns, 1280 MB; 11 runs per side in one process, sides alternating
+
+sum(b)  prefetch=3  every result equal: True
+  before run 1 0.080 s  run 2 0.044 s  later: wall 0.033 s (best 0.032)  read 0.029  gpu 0.021  CPU 0.052  faults 19,618  max RSS 399 MiB
+          all: 0.080 0.044 0.032 0.034 0.033 0.033 0.032 0.033 0.034 0.032 0.034
+  off    run 1 0.077 s  run 2 0.022 s  later: wall 0.023 s (best 0.021)  read 0.010  gpu 0.021  CPU 0.030  faults 5  max RSS 396 MiB
+          all: 0.077 0.022 0.030 0.023 0.023 0.023 0.024 0.023 0.023 0.023 0.021
+  on     run 1 0.081 s  run 2 0.022 s  later: wall 0.022 s (best 0.022)  read 0.004  gpu 0.021  CPU 0.024  faults 5  max RSS 396 MiB
+          all: 0.081 0.022 0.022 0.022 0.022 0.022 0.022 0.022 0.022 0.022 0.031
+  later runs, before against off: median 1.41x, best against best 1.54x
+  later runs, before against on: median 1.48x, best against best 1.48x
+  later runs, off against on: median 1.05x, best against best 0.96x
+
+sum(b)  prefetch=0  every result equal: True
+  before run 1 0.105 s  run 2 0.077 s  later: wall 0.051 s (best 0.046)  read 0.030  gpu 0.017  CPU 0.054  faults 19,616  max RSS 376 MiB
+          all: 0.105 0.077 0.060 0.074 0.046 0.050 0.050 0.051 0.050 0.053 0.065
+  off    run 1 0.106 s  run 2 0.036 s  later: wall 0.034 s (best 0.027)  read 0.012  gpu 0.023  CPU 0.031  faults 4  max RSS 373 MiB
+          all: 0.106 0.036 0.065 0.035 0.035 0.028 0.028 0.027 0.028 0.037 0.034
+  on     run 1 0.111 s  run 2 0.039 s  later: wall 0.024 s (best 0.019)  read 0.004  gpu 0.019  CPU 0.024  faults 3  max RSS 373 MiB
+          all: 0.111 0.039 0.028 0.028 0.024 0.020 0.019 0.021 0.020 0.025 0.026
+  later runs, before against off: median 1.53x, best against best 1.72x
+  later runs, before against on: median 2.16x, best against best 2.39x
+  later runs, off against on: median 1.42x, best against best 1.39x
+
+filter(a > 2^39).sum(d)  prefetch=3  every result equal: True
+  before run 1 0.107 s  run 2 0.086 s  later: wall 0.060 s (best 0.057)  read 0.054  gpu 0.018  CPU 0.079  faults 39,107  max RSS 733 MiB
+          all: 0.107 0.086 0.057 0.060 0.061 0.059 0.060 0.058 0.060 0.059 0.060
+  off    run 1 0.106 s  run 2 0.020 s  later: wall 0.020 s (best 0.018)  read 0.017  gpu 0.017  CPU 0.038  faults 5  max RSS 732 MiB
+          all: 0.106 0.020 0.055 0.023 0.019 0.020 0.023 0.024 0.018 0.018 0.018
+  on     run 1 0.101 s  run 2 0.021 s  later: wall 0.018 s (best 0.017)  read 0.004  gpu 0.017  CPU 0.024  faults 6  max RSS 731 MiB
+          all: 0.101 0.021 0.024 0.018 0.019 0.018 0.026 0.023 0.018 0.017 0.017
+  later runs, before against off: median 3.01x, best against best 3.25x
+  later runs, before against on: median 3.31x, best against best 3.37x
+  later runs, off against on: median 1.10x, best against best 1.04x
+
+filter(a > 2^39).sum(d)  prefetch=0  every result equal: True
+  before run 1 0.156 s  run 2 0.093 s  later: wall 0.090 s (best 0.080)  read 0.056  gpu 0.028  CPU 0.082  faults 39,106  max RSS 688 MiB
+          all: 0.156 0.093 0.080 0.098 0.085 0.100 0.110 0.081 0.107 0.090 0.089
+  off    run 1 0.156 s  run 2 0.033 s  later: wall 0.034 s (best 0.027)  read 0.017  gpu 0.016  CPU 0.036  faults 3  max RSS 685 MiB
+          all: 0.156 0.033 0.086 0.032 0.034 0.047 0.034 0.033 0.048 0.030 0.027
+  on     run 1 0.131 s  run 2 0.037 s  later: wall 0.021 s (best 0.014)  read 0.004  gpu 0.016  CPU 0.023  faults 3  max RSS 685 MiB
+          all: 0.131 0.037 0.022 0.023 0.024 0.021 0.021 0.021 0.021 0.014 0.015
+  later runs, before against off: median 2.68x, best against best 2.96x
+  later runs, before against on: median 4.29x, best against best 5.84x
+  later runs, off against on: median 1.60x, best against best 1.97x
+
+group_by(c).sum(b)  prefetch=3  every result equal: True
+  before run 1 0.264 s  run 2 0.189 s  later: wall 0.211 s (best 0.179)  read 0.059  gpu 0.201  CPU 0.209  faults 39,156  max RSS 760 MiB
+          all: 0.264 0.189 0.180 0.181 0.198 0.214 0.228 0.218 0.179 0.211 0.226
+  off    run 1 0.268 s  run 2 0.217 s  later: wall 0.205 s (best 0.178)  read 0.019  gpu 0.202  CPU 0.164  faults 10  max RSS 758 MiB
+          all: 0.268 0.217 0.205 0.178 0.212 0.191 0.184 0.205 0.220 0.211 0.214
+  on     run 1 0.266 s  run 2 0.209 s  later: wall 0.205 s (best 0.174)  read 0.005  gpu 0.202  CPU 0.150  faults 11  max RSS 756 MiB
+          all: 0.266 0.209 0.174 0.205 0.182 0.187 0.213 0.217 0.204 0.217 0.211
+  later runs, before against off: median 1.03x, best against best 1.01x
+  later runs, before against on: median 1.03x, best against best 1.03x
+  later runs, off against on: median 1.00x, best against best 1.02x
+
+group_by(c).sum(b)  prefetch=0  every result equal: True
+  before run 1 0.346 s  run 2 0.293 s  later: wall 0.262 s (best 0.235)  read 0.059  gpu 0.202  CPU 0.207  faults 39,152  max RSS 713 MiB
+          all: 0.346 0.293 0.262 0.262 0.259 0.235 0.292 0.258 0.293 0.286 0.301
+  off    run 1 0.357 s  run 2 0.213 s  later: wall 0.239 s (best 0.205)  read 0.020  gpu 0.215  CPU 0.164  faults 17  max RSS 712 MiB
+          all: 0.357 0.213 0.278 0.225 0.217 0.205 0.239 0.206 0.242 0.248 0.243
+  on     run 1 0.341 s  run 2 0.242 s  later: wall 0.192 s (best 0.132)  read 0.005  gpu 0.185  CPU 0.148  faults 7  max RSS 710 MiB
+          all: 0.341 0.242 0.132 0.192 0.184 0.192 0.231 0.178 0.200 0.237 0.218
+  later runs, before against off: median 1.10x, best against best 1.15x
+  later runs, before against on: median 1.36x, best against best 1.78x
+  later runs, off against on: median 1.24x, best against best 1.55x
+
+count()  prefetch=3  every result equal: True
+  before run 1 0.080 s  run 2 0.046 s  later: wall 0.033 s (best 0.031)  read 0.029  gpu 0.011  CPU 0.044  faults 19,576  max RSS 398 MiB
+          all: 0.080 0.046 0.031 0.032 0.033 0.031 0.034 0.032 0.033 0.033 0.033
+  off    run 1 0.079 s  run 2 0.013 s  later: wall 0.013 s (best 0.012)  read 0.010  gpu 0.009  CPU 0.021  faults 5  max RSS 395 MiB
+          all: 0.079 0.013 0.030 0.013 0.013 0.014 0.013 0.013 0.012 0.013 0.013
+  on     run 1 0.080 s  run 2 0.014 s  later: wall 0.010 s (best 0.009)  read 0.003  gpu 0.009  CPU 0.015  faults 5  max RSS 395 MiB
+          all: 0.080 0.014 0.010 0.009 0.010 0.012 0.011 0.010 0.012 0.010 0.010
+  later runs, before against off: median 2.52x, best against best 2.54x
+  later runs, before against on: median 3.25x, best against best 3.28x
+  later runs, off against on: median 1.29x, best against best 1.29x
+
+count()  prefetch=0  every result equal: True
+  before run 1 0.108 s  run 2 0.052 s  later: wall 0.042 s (best 0.039)  read 0.029  gpu 0.010  CPU 0.047  faults 19,575  max RSS 375 MiB
+          all: 0.108 0.052 0.039 0.056 0.040 0.042 0.057 0.058 0.049 0.039 0.039
+  off    run 1 0.102 s  run 2 0.024 s  later: wall 0.020 s (best 0.017)  read 0.010  gpu 0.010  CPU 0.022  faults 3  max RSS 372 MiB
+          all: 0.102 0.024 0.046 0.025 0.019 0.020 0.022 0.025 0.018 0.018 0.017
+  on     run 1 0.102 s  run 2 0.027 s  later: wall 0.012 s (best 0.010)  read 0.003  gpu 0.008  CPU 0.015  faults 3  max RSS 373 MiB
+          all: 0.102 0.027 0.012 0.015 0.010 0.010 0.015 0.015 0.016 0.010 0.010
+  later runs, before against off: median 2.10x, best against best 2.36x
+  later runs, before against on: median 3.43x, best against best 4.05x
+  later runs, off against on: median 1.63x, best against best 1.72x

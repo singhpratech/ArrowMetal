@@ -73,9 +73,9 @@ public final class ChunkedTableSource: BatchSource {
 
 /// Streams one Arrow IPC file, one record batch at a time.
 ///
-/// The file is memory mapped (`ArrowIPCReader(url:)` maps it and borrows page-aligned body buffers
-/// without a copy where the file's layout allows; Arrow only guarantees 8-byte body alignment, so a
-/// buffer that does not start on a page boundary is copied into shared memory instead).
+/// The file is memory mapped, once per process (`ArrowIPCReader(url:)`). A body buffer is copied into
+/// shared memory the first times it is read, and served from a kept wrapper of the file's own pages
+/// once it has been read before (`PinnedFileRegions`: copy first, pin on reuse).
 ///
 /// Readahead is issued with `fcntl(F_RDADVISE)` on a second descriptor: the mapped pages and the
 /// descriptor share the unified buffer cache, so warming the cache ahead of the read cursor pulls the
@@ -97,7 +97,7 @@ public final class IPCFileSource: BatchSource {
     public var totalBytes: Int64 { fileSize }
     /// Number of record batches in the file (the IPC file format indexes them).
     public var batchCount: Int { reader.batchCount }
-    /// True when the last batch borrowed mapped pages instead of copying them.
+    /// True when the last batch took at least one buffer from a kept wrapper of the file's pages.
     public var lastBatchWasZeroCopy: Bool { reader.lastBatchWasZeroCopy }
 
     public init(url: URL, context: MetalContext = .shared) throws {

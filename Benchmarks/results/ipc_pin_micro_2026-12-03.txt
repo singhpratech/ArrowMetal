@@ -1,0 +1,16 @@
+# Apple M4 Max, macOS 27.2. The file is a 1.28 GB Arrow IPC file already in the buffer cache.
+Apple M4 Max, page 16384 bytes, 16 chunks of 64 MiB (1024 MiB of the file)
+  same checksum everywhere: yes
+  copy, new mapping every pass wall median 0.077 s (best 0.072)  system 0.029  faults  65538   all: 0.072 0.079 0.076 0.079 0.077 0.075 0.079 0.079 0.074 0.077 0.078 0.077 0.077 0.076 0.078 0.076 0.072 0.076 0.078 0.077
+  copy, kept mapping wall median 0.018 s (best 0.018)  system 0.001  faults      3   all: 0.068 0.018 0.018 0.021 0.070 0.018 0.018 0.018 0.068 0.018 0.018 0.018 0.068 0.018 0.018 0.018 0.069 0.018 0.018 0.018
+  pread, every pass wall median 0.054 s (best 0.054)  system 0.055  faults      2   all: 0.054 0.054 0.055 0.056 0.054 0.054 0.054 0.054 0.055 0.054 0.054 0.054 0.054 0.055 0.055 0.054 0.054 0.054 0.054 0.054
+  kept wrappers, first pass wall median 0.119 s (best 0.116)  system 0.109  faults      1   all: 0.116 0.119 0.120 0.119 0.120
+  kept wrappers, later passes wall median 0.009 s (best 0.009)  system 0.001  faults      0   all: 0.009 0.009 0.009 0.009 0.010 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.009 0.010
+
+Apple M4 Max, page 16384 bytes, 128 chunks of 8 MiB (1024 MiB of the file)
+  same checksum everywhere: yes
+  copy, new mapping every pass wall median 0.074 s (best 0.070)  system 0.034  faults  65539   all: 0.070 0.075 0.075 0.075 0.076 0.076 0.074 0.073 0.070 0.075 0.074 0.073 0.074 0.073 0.074 0.073 0.071 0.075 0.074 0.077
+  copy, kept mapping wall median 0.067 s (best 0.065)  system 0.007  faults      4   all: 0.067 0.068 0.067 0.067 0.070 0.067 0.067 0.066 0.066 0.066 0.066 0.067 0.066 0.068 0.066 0.066 0.067 0.066 0.067 0.065
+  pread, every pass wall median 0.068 s (best 0.067)  system 0.055  faults      3   all: 0.067 0.068 0.069 0.069 0.069 0.069 0.069 0.068 0.068 0.070 0.068 0.068 0.067 0.069 0.068 0.068 0.068 0.068 0.068 0.068
+  kept wrappers, first pass wall median 0.175 s (best 0.173)  system 0.112  faults      1   all: 0.173 0.177 0.175 0.173 0.179
+  kept wrappers, later passes wall median 0.068 s (best 0.066)  system 0.006  faults      1   all: 0.068 0.068 0.068 0.068 0.068 0.068 0.067 0.068 0.067 0.067 0.067 0.067 0.068 0.067 0.067 0.068 0.067 0.068 0.066 0.068

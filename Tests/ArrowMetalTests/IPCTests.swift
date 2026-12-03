@@ -1254,28 +1254,39 @@ final class IPCTests: XCTestCase {
         }
     }
 
-    /// A mapped file whose buffer happens to land on a page boundary is still borrowed rather than
-    /// copied. Arrow pads bodies to 8 bytes only, so the alignment has to be arranged: the padding
-    /// column's bytes shift the `int64` values buffer through every residue until one lands on a page.
-    func testMappedFilesStillBorrowPageAlignedBuffers() throws {
+    /// A buffer of a mapped file that has been read before is borrowed from the file's own pages wherever
+    /// it starts in its page; a first read is a copy even when the buffer lands on a page boundary. The
+    /// padding column's bytes shift the `int64` values buffer through several residues.
+    func testMappedFilesBorrowABufferOnceItHasBeenReadBefore() throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        var borrowedAt: Int? = nil
-        for pad in stride(from: 0, through: 16384, by: 8) {
+        let saved = PinnedFileRegions.shared.policy
+        defer { PinnedFileRegions.shared.reset(); PinnedFileRegions.shared.policy = saved }
+        var policy = PinnedFileRegions.Policy()
+        policy.minimumBytes = 4096
+        policy.readsBeforePin = 2
+        policy.synchronous = true
+        PinnedFileRegions.shared.policy = policy
+        let expected = (0..<9000).map { Int64($0) }
+        for pad in [0, 8, 16, 4096, 8184, 16376] {
+            PinnedFileRegions.shared.reset()
             let batch = try MetalRecordBatch(names: ["pad", "a"], columns: [
                 .string(try MetalStringArray([String(repeating: "x", count: pad)] + Array(repeating: "", count: 8999))),
-                .int64(try MetalArray<Int64>((0..<9000).map { Int64($0) })),
+                .int64(try MetalArray<Int64>(expected)),
             ])
             try ArrowIPCWriter.write([batch], to: url)
-            let reader = try ArrowIPCReader(url: url)
-            let back = try reader.batch(at: 0)
-            guard reader.lastBatchWasZeroCopy else { continue }
-            XCTAssertTrue(try XCTUnwrap(back["a"]?.asInt64).values.isBorrowed)
-            XCTAssertEqual(try XCTUnwrap(back["a"]?.asInt64).toArray(), (0..<9000).map { Int64($0) })
-            borrowedAt = pad
-            break
+            let first = try ArrowIPCReader(url: url)
+            let copied = try first.batch(at: 0)
+            XCTAssertFalse(first.lastBatchWasZeroCopy, "pad \(pad)")
+            XCTAssertFalse(try XCTUnwrap(copied["a"]?.asInt64).values.isBorrowed, "pad \(pad)")
+            for _ in 0..<2 {
+                let reader = try ArrowIPCReader(url: url)
+                let back = try reader.batch(at: 0)
+                XCTAssertTrue(reader.lastBatchWasZeroCopy, "pad \(pad)")
+                XCTAssertTrue(try XCTUnwrap(back["a"]?.asInt64).values.isBorrowed, "pad \(pad)")
+                XCTAssertEqual(try XCTUnwrap(back["a"]?.asInt64).toArray(), expected, "pad \(pad)")
+            }
         }
-        XCTAssertNotNil(borrowedAt, "no mapped batch borrowed a buffer; the zero-copy path is gone")
     }
 
     /// Reads a 1 GB file and reports throughput. Off by default; set ARROWMETAL_IPC_THROUGHPUT=1.

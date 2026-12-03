@@ -1,0 +1,13 @@
+# Apple M4 Max, 64 GiB, macOS 27.2. 40,000,000 rows, 4 columns, batches of 10,000,000, 1.28 GB.
+pin 1 | wired before: 4497 MiB
+  after round 1 (all four columns summed): wired +321 MiB
+  after round 2 (all four columns summed): wired +1324 MiB
+  after round 3 (all four columns summed): wired +1163 MiB
+  after round 4 (all four columns summed): wired +1162 MiB
+  footprint: ['346 MB      20 MB          0 B       3257    TOTAL', 'phys_footprint: 346 MB']
+pin 0 | wired before: 4259 MiB
+  after round 1 (all four columns summed): wired +330 MiB
+  after round 2 (all four columns summed): wired +330 MiB
+  after round 3 (all four columns summed): wired +330 MiB
+  after round 4 (all four columns summed): wired +329 MiB
+  footprint: ['345 MB    1241 MB          0 B       3244    TOTAL', 'phys_footprint: 345 MB']

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A query on an Arrow IPC file that has been read before reads it faster: copy first, pin on reuse.**
+  A file opened with `scan_ipc` stays mapped for the life of the process, so a later query does not fault
+  its pages in again. A buffer of 1 MiB or more that is read a second time is also wrapped in the
+  background (`makeBuffer(bytesNoCopy:)` over the file's own pages) and served from that kept wrapper from
+  the third read on, with no copy. On a 1.28 GB file of four columns (40,000,000 rows in batches of
+  10,000,000), a repeated query in one process, main against the kept mapping against the kept mapping with
+  wrappers: sum of one column 0.033 s, 0.013 s, 0.009 s; a filter on one column with a sum of another
+  0.060 s, 0.020 s, 0.009 s; count 0.032 s, 0.011 s, 0.004 s; a group-by 0.076 s, 0.052 s, 0.044 s. In
+  batches of 1,000,000 the GPU stage is the larger part and the wrappers add little to the kept mapping:
+  sum 0.033 s, 0.023 s, 0.022 s. The first query on a file is unchanged. Kept wrappers are wired memory,
+  about the bytes kept; the bound is an eighth of physical memory (`ARROWMETAL_IPC_PIN_BUDGET`), they are
+  dropped under memory pressure, and `ARROWMETAL_IPC_PIN=0` turns the policy off
+  ([docs/STREAMING.md](docs/STREAMING.md),
+  [Benchmarks/results/ipc_pin_2026-12-03_10m.txt](Benchmarks/results/ipc_pin_2026-12-03_10m.txt)).
 - **Streamed Arrow IPC queries read only the columns they use.** An aggregate, group-by or quantile over
   `scan_ipc`, and a sink with a `select`, now tells the source which columns it reads; the buffers of the
   other columns are neither copied nor decompressed. Before, every column of every batch was copied. On a

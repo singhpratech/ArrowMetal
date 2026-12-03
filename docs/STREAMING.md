@@ -84,12 +84,47 @@ at most 8 GB (`MetalContext(poolLimitBytes:)`).
 
 | Source | Reads | Notes |
 | --- | --- | --- |
-| `IPCFileSource` | one Arrow IPC file | Memory mapped. Body buffers are borrowed without a copy where the file's layout allows; Arrow only guarantees 8-byte body alignment, so a buffer that does not start on a page boundary is copied into shared memory instead. Readahead with `fcntl(F_RDADVISE)` on a second descriptor plus `F_RDAHEAD`, which warms the unified buffer cache ahead of the read cursor. Reads only the columns the query uses (`setColumnProjection`): an aggregate, group-by or quantile, or a sink with a `select`, names its columns, and the buffers of the others are neither copied nor decompressed. |
+| `IPCFileSource` | one Arrow IPC file | Memory mapped once per process. A body buffer is copied into shared memory the first two times it is read; from the third read it is served from a kept wrapper of the file's own pages (copy first, pin on reuse, below). Readahead with `fcntl(F_RDADVISE)` on a second descriptor plus `F_RDAHEAD`, which warms the unified buffer cache ahead of the read cursor. Reads only the columns the query uses (`setColumnProjection`): an aggregate, group-by or quantile, or a sink with a `select`, names its columns, and the buffers of the others are neither copied nor decompressed. |
 | `IPCDirectorySource` | a directory of them | Sorted by filename, opened lazily one at a time, so a directory larger than memory never has more than one file mapped. |
 | `CStreamSource` | any `ArrowArrayStream` | A pyarrow `RecordBatchReader`, a `pyarrow.dataset` scanner (so **Parquet, CSV and partitioned datasets work today** through pyarrow's readers), a Polars `LazyFrame`, DuckDB — anything that speaks the Arrow C Stream ABI. Buffers are imported zero-copy when page aligned. |
 | `ParallelIPCSource` | a directory, several files at once | `readers` threads, each with its own `IPCFileSource` and its own files, feeding one bounded queue. **Batch order is not preserved** — see below. |
 | `ChunkedTableSource` | batches already in Metal memory | For tests and in-memory tables. |
 | `PrefetchingSource` | wraps any of the above | Stage one of the pipeline, one thread. |
+
+### Copy first, pin on reuse
+
+`Sources/ArrowMetal/IPC/PinnedFileRegions.swift`. A buffer of a mapped file can reach the GPU as a copy
+into a pooled shared buffer, or as a wrapper of the file's own pages (`makeBuffer(bytesNoCopy:)`). The
+wrapper costs more than the copy the first time the GPU uses it and nothing after that, so the source
+does both, in order:
+
+| Read of a region of a file | What happens |
+| --- | --- |
+| first | copied |
+| second | copied; a background thread wraps the region's pages and has the GPU read one byte of them |
+| third and later | the kept wrapper: no copy, no kernel work |
+
+- The file is mapped once per process and stays mapped, so a later query finds its pages in the address
+  space instead of faulting in one per 16 KB again.
+- A region is one body buffer of one batch (a column's values, offsets or validity). Buffers under 1 MiB
+  are always copied. A wrapper covers the whole pages that hold the buffer and is bound at the buffer's
+  offset in the first of them, so Arrow's 8-byte alignment is enough.
+- Compressed and big-endian files are decoded into shared memory as before; there is nothing of theirs
+  to wrap.
+- A kept wrapper owns no memory: its pages are the file's pages in the buffer cache, wired while the
+  wrapper lives. Dropping one writes nothing. The system's wired memory rises by about the bytes kept;
+  this process's footprint does not.
+- The bytes kept are bounded (an eighth of physical memory by default; the least recently used go
+  first), and every wrapper is dropped when the system reports memory pressure.
+
+| Environment variable | Default | |
+| --- | --- | --- |
+| `ARROWMETAL_IPC_PIN` | on | `0` copies every read |
+| `ARROWMETAL_IPC_PIN_MIN` | 1048576 | smallest buffer, in bytes, that is kept |
+| `ARROWMETAL_IPC_PIN_READS` | 2 | reads of a region before it is wrapped |
+| `ARROWMETAL_IPC_PIN_BUDGET` | physical memory / 8 | most bytes kept wrapped |
+
+From Swift: `PinnedFileRegions.shared.policy`, `.stats`, `.dropAll()`.
 
 ### One reader thread is not enough
 

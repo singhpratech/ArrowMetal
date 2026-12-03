@@ -2,6 +2,83 @@
 
 Things learned the hard way. Add to this whenever something surprises you.
 
+## Round 28 (2026-12-03): wrapping a mapped file's pages for the GPU costs more than copying them, once
+
+**What.** Whether a buffer of a memory-mapped Arrow IPC file should reach the GPU as a copy into a shared
+buffer or as a wrapper of the file's own pages (`makeBuffer(bytesNoCopy:)`), which unified memory allows.
+M4 Max, 64 GiB, macOS 27.2, file in the buffer cache. A standalone Metal program
+(`Benchmarks/ipc_pin_micro.swift`, runs in `Benchmarks/results/ipc_pin_micro_2026-12-03.txt`) and the
+streaming pipeline (`Benchmarks/ipc_pin_bench.py`, runs in `Benchmarks/results/ipc_pin_2026-12-03.txt` and
+`ipc_pin_2026-12-03_10m.txt`).
+
+**The wrapper is the expensive way to use a file once.** One pass over 1 GiB in 64 MiB chunks, a kernel
+that reads every word:
+
+| How a chunk reaches the GPU | Per pass | Kernel time | Page faults |
+|---|---:|---:|---:|
+| Copy into a reused shared buffer, file mapped anew each pass | 0.077 s | 0.029 s | 65,538 |
+| Copy into a reused shared buffer, mapping kept | 0.018 s | 0.001 s | 3 |
+| `pread` into a reused shared buffer | 0.054 s | 0.055 s | 2 |
+| Wrap the mapped pages, first pass | 0.119 s | 0.109 s | 1 |
+| Wrapped pages kept, later passes | 0.009 s | 0.001 s | 0 |
+
+The first use of a wrapper spends 0.109 s per GiB in the kernel, six times the whole copy over a kept
+mapping. After that the wrapper costs nothing: a later pass is the kernel's own 0.009 s.
+
+**The work happens when the GPU first uses the wrapper, and one byte is enough.** `makeBuffer(bytesNoCopy:)`
+returns at once. A one-thread kernel that reads the first byte makes the whole wrapper usable, which is
+what lets the wrap be done on another thread before a query needs it.
+
+**Mapping the file again costs more than the copy.** A fresh mapping takes one page fault per 16 KB page
+on its first read, 65,538 for the GiB, and the copy over it runs at 13 GiB/s. Over a mapping that is still
+there, the same copy runs at 55 GiB/s. Each query used to map its file anew.
+
+**At 8 MiB chunks none of this shows.** Every variant but the first wrap takes 0.067 s to 0.074 s: 128
+command buffers, each waited for, are the floor.
+
+**What the source does now: copy first, pin on reuse.** The first read of a region is a copy. On the
+second read it is copied again and a background thread wraps its pages and has the GPU touch them. From
+the third read the kept wrapper is used. Readers of one file share one mapping, which stays. A repeated
+query in one process, 40,000,000 rows, four columns, 1.28 GB, median of runs 3 to 11, reader thread on:
+
+| Batches of 10,000,000 | Main | Mapping kept | and wrappers kept |
+|---|---:|---:|---:|
+| `sum(b)` | 0.033 s | 0.013 s | 0.009 s |
+| `filter(a > 2^39).sum(d)` | 0.060 s | 0.020 s | 0.009 s |
+| `group_by(c).sum(b)` | 0.076 s | 0.052 s | 0.044 s |
+| `count()` | 0.032 s | 0.011 s | 0.004 s |
+
+| Batches of 1,000,000 | Main | Mapping kept | and wrappers kept |
+|---|---:|---:|---:|
+| `sum(b)` | 0.033 s | 0.023 s | 0.022 s |
+| `filter(a > 2^39).sum(d)` | 0.060 s | 0.020 s | 0.018 s |
+| `group_by(c).sum(b)` | 0.211 s | 0.205 s | 0.205 s |
+| `count()` | 0.033 s | 0.013 s | 0.010 s |
+
+The kept mapping is the larger part everywhere. The wrappers add up to 2.8x on top of it where the read is
+most of the query (count and filter at 10,000,000 rows a batch) and nothing where the GPU stage is (40
+batches of 1,000,000: 0.021 s of GPU stage in a 0.022 s sum). They also take the copy off the CPU: the sum
+at 10,000,000 rows a batch uses 0.033 s of CPU time on main, 0.013 s with the mapping kept and 0.006 s with
+wrappers. The first query on a file is the same on all three (0.079 s to 0.087 s for the sum), and the
+second, which shares the machine with the background wrap, measures 0.016 s against 0.012 s without.
+
+**The price is wired memory.** With every column of the file kept, the system's wired memory stands
+1,162 MiB above where it started, against 330 MiB with the policy off (the pool's shared buffers). The
+process's own footprint is the same, 346 MB and 345 MB (`Benchmarks/results/ipc_pin_wired_2026-12-03.txt`).
+The bytes kept are bounded at an eighth of physical memory, least recently used first, and all of them are
+dropped on a memory pressure notice.
+
+**The file needs no special layout.** A wrapper covers the whole pages that hold a buffer and is bound at
+the buffer's offset inside the first, so Arrow's 8-byte body alignment is enough.
+
+**Checked.** With every buffer of every file wrapped on its first read, whatever its size and offset, 814
+IPC files read back equal to their copied reads (808 with at least one buffer served by a wrapper), which
+also shows that no reader path writes into a buffer it was handed. The streaming terminals return the same
+results over copied and kept reads. A file written again at the same path is read afresh.
+
+**Related work.** UMLoad (arXiv 2611.04253) hands page-cache pages to the GPU for model weights on Intel,
+AMD and NVIDIA unified-memory machines.
+
 ## Round 27 (2026-12-03): the Arrow IPC source copied columns no query used
 
 **What.** `am.scan_ipc(path).sum("b")` on a file of four columns copied all four into shared memory for
