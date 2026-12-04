@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-03T18:54:37Z",
+ "as_of": "2026-12-04T14:01:42Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -980,11 +980,22 @@
      "text": "@felipecrv would you happen to have time to take a look at this before we merge?",
      "url": "https://github.com/apache/arrow/pull/55293#issuecomment-7381818810",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "review",
+     "at": "2026-12-03T19:47:50Z",
+     "actor": "adamreeve",
+     "association": "contributor",
+     "state": "approved",
+     "text": "",
+     "inline": 0,
+     "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6177255361",
+     "pr": "https://github.com/apache/arrow/pull/55293"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-03T14:39:42Z",
+   "last_activity": "2026-12-03T19:47:50Z",
    "pulse": true
   },
   {
