@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-04T14:01:42Z",
+ "as_of": "2026-12-06T23:28:06Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -991,11 +991,22 @@
      "inline": 0,
      "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6177255361",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "review",
+     "at": "2026-12-06T22:35:51Z",
+     "actor": "zanmato1984",
+     "association": "contributor",
+     "state": "commented",
+     "text": "Thanks for working on this! The `RangeEvaluator` approach looks good to me. Two comments inline, plus two small asks: - Could you open follow-up issues for the type-mismatch cases and for the min/max fallback above the `2^17` cap, and link them here? - The title only mentions lar…",
+     "inline": 2,
+     "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6213637350",
+     "pr": "https://github.com/apache/arrow/pull/55293"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-03T19:47:50Z",
+   "last_activity": "2026-12-06T22:35:51Z",
    "pulse": true
   },
   {
