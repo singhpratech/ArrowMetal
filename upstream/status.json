@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-06T23:28:06Z",
+ "as_of": "2026-12-07T17:17:06Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -947,7 +947,7 @@
      "type": "pull_request",
      "at": "2026-12-02T02:12:46Z",
      "actor": "rok",
-     "title": "GH-55292: [C++][Dataset] Prune Parquet row groups for is_in predicates with large value sets",
+     "title": "GH-55292: [C++][Dataset] Prune Parquet row groups for large is_in and nullable ranges",
      "url": "https://github.com/apache/arrow/pull/55293",
      "state": "open",
      "by_reporter": false
@@ -1002,11 +1002,26 @@
      "inline": 2,
      "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6213637350",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "commit",
+     "at": "2026-12-07T14:12:40Z",
+     "actor": "rok",
+     "url": "https://github.com/apache/arrow/commit/26bebea90b3a0b696a2cdfe3eb022aaa2f993f46"
+    },
+    {
+     "type": "pr_comment",
+     "at": "2026-12-07T14:13:19Z",
+     "actor": "rok",
+     "association": "member",
+     "text": "Thanks for the review @zanmato1984! Addressed in 26bebea90b: 1. Dropped the `<= kIsInSimplificationMaxValueSet` guard in `GetRangeEvaluator` so small `is_in` sets also reach `SimplifyOverRange`, and updated `SimplifyWithNullableRangeGuarantee` accordingly (verified `is_in(int32, …",
+     "url": "https://github.com/apache/arrow/pull/55293#issuecomment-7484722220",
+     "pr": "https://github.com/apache/arrow/pull/55293"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-06T22:35:51Z",
+   "last_activity": "2026-12-07T14:13:19Z",
    "pulse": true
   },
   {
@@ -1882,7 +1897,7 @@
    "reporter_comments": 0,
    "community_comments": 0,
    "last_activity": "2026-11-22T02:06:30Z",
-   "pulse": true
+   "pulse": false
   },
   {
    "project": "Apache Arrow Swift",
@@ -1912,7 +1927,7 @@
    "reporter_comments": 0,
    "community_comments": 0,
    "last_activity": "2026-11-22T02:12:32Z",
-   "pulse": true
+   "pulse": false
   },
   {
    "project": "Apache Arrow Swift",
@@ -1942,7 +1957,7 @@
    "reporter_comments": 0,
    "community_comments": 0,
    "last_activity": "2026-11-22T02:15:29Z",
-   "pulse": true
+   "pulse": false
   },
   {
    "project": "Apache Arrow Swift",
@@ -1972,7 +1987,7 @@
    "reporter_comments": 0,
    "community_comments": 0,
    "last_activity": "2026-11-22T02:06:32Z",
-   "pulse": true
+   "pulse": false
   }
  ]
 }
