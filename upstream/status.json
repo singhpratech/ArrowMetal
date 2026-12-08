@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-07T17:17:06Z",
+ "as_of": "2026-12-08T05:43:10Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -1017,11 +1017,22 @@
      "text": "Thanks for the review @zanmato1984! Addressed in 26bebea90b: 1. Dropped the `<= kIsInSimplificationMaxValueSet` guard in `GetRangeEvaluator` so small `is_in` sets also reach `SimplifyOverRange`, and updated `SimplifyWithNullableRangeGuarantee` accordingly (verified `is_in(int32, …",
      "url": "https://github.com/apache/arrow/pull/55293#issuecomment-7484722220",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "review",
+     "at": "2026-12-07T18:34:39Z",
+     "actor": "zanmato1984",
+     "association": "contributor",
+     "state": "approved",
+     "text": "LGTM",
+     "inline": 0,
+     "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6227338658",
+     "pr": "https://github.com/apache/arrow/pull/55293"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-07T14:13:19Z",
+   "last_activity": "2026-12-07T18:34:39Z",
    "pulse": true
   },
   {
