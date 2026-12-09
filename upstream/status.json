@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-08T05:43:10Z",
+ "as_of": "2026-12-09T19:07:52Z",
  "window_days": 14,
  "count": 20,
  "with_project_activity": 19,
@@ -816,7 +816,7 @@
    "reporter_comments": 1,
    "community_comments": 0,
    "last_activity": "2026-11-24T15:36:56Z",
-   "pulse": true
+   "pulse": false
   },
   {
    "project": "pyarrow 25.0.1",
@@ -1028,11 +1028,23 @@
      "inline": 0,
      "url": "https://github.com/apache/arrow/pull/55293#pullrequestreview-6227338658",
      "pr": "https://github.com/apache/arrow/pull/55293"
+    },
+    {
+     "type": "commit",
+     "at": "2026-12-09T08:25:49Z",
+     "actor": "rok",
+     "url": "https://github.com/apache/arrow/commit/b5ada4c1f05f4167a9d2bb70c3d69d62e0a1dfef"
+    },
+    {
+     "type": "commit",
+     "at": "2026-12-09T08:25:49Z",
+     "actor": "rok",
+     "url": "https://github.com/apache/arrow/commit/40945057d97dae063f1dba14ffa3655ea5469fc5"
     }
    ],
    "reporter_comments": 1,
    "community_comments": 0,
-   "last_activity": "2026-12-07T18:34:39Z",
+   "last_activity": "2026-12-09T08:25:49Z",
    "pulse": true
   },
   {
